@@ -7,6 +7,7 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AxiosError, AxiosRequestConfig } from 'axios';
@@ -22,6 +23,9 @@ import {
   truncateForLog,
 } from 'src/common/logging/structured-logger';
 import { UsersService } from 'src/users/users.service';
+
+import { RahkaranInvoiceReceipt } from './rahkaran-payment-mapping';
+import { RahkaranPaymentMappingService } from './rahkaran-payment-mapping.service';
 
 /**
  * زمینهٔ ردیابی یک فرآیند راهکاران؛ در تمام گام‌های یک درخواست
@@ -249,6 +253,18 @@ export interface CreateRahkaranInvoiceInput {
   receiptAmount: number;
 
   description?: string;
+
+  /**
+   * رسیدهای پرداخت (ThirdPartyCoupon برای درگاه اعتباری، Cash برای نقدی).
+   *
+   * اگر ارسال نشود یا خالی باشد، رفتار قدیمی حفظ می‌شود: یک رسید Cash به
+   * مبلغ `receiptAmount` (سازگاری کامل با نسخهٔ قبل و تست‌های موجود).
+   *
+   * نگاشت رسیدها توسط `RahkaranPaymentMappingService` انجام می‌شود؛ جمع
+   * مبالغ رسیدهای ارسالی باید برابر `receiptAmount` باشد وگرنه قبل از
+   * ارسال به راهکاران رد می‌شود (تغییر نکردن جمع فاکتور).
+   */
+  receipts?: RahkaranInvoiceReceipt[];
 }
 
 export interface RahkaranInvoiceResponse {
@@ -293,6 +309,14 @@ export class RahkaranService implements OnModuleInit, OnModuleDestroy {
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
     private readonly usersService: UsersService,
+
+    /**
+     * اختیاری تا فراخوانی‌های قدیمی/تست‌ها که فقط سه وابستگی اول را پاس
+     * می‌دهند بدون تغییر کار کنند؛ در آن حالت دقیقاً رفتار قبلی (Cash کامل)
+     * اجرا می‌شود.
+     */
+    @Optional()
+    private readonly paymentMappingService?: RahkaranPaymentMappingService,
   ) {
     this.baseUrl =
       this.configService.get<string>('RAHKARAN_BASE_URL')?.replace(/\/$/, '') ||
@@ -1803,18 +1827,44 @@ export class RahkaranService implements OnModuleInit, OnModuleDestroy {
       },
     };
 
+    /*
+     * رسیدهای پرداخت:
+     *
+     * - اگر لایهٔ نگاشت پرداخت (RahkaranPaymentMappingService) رسیدهایی
+     *   ساخته باشد (درگاه اعتباری → ThirdPartyCoupon، ترکیبی → کوپن + Cash)،
+     *   همان ارسال می‌شود؛ جمع مبالغ قبل از POST با receiptAmount کنترل
+     *   می‌شود تا جمع فاکتور راهکاران تحت‌التأثیر قرار نگیرد.
+     * - در غیر این صورت دقیقاً همان رفتار قدیمی: یک رسید Cash به مبلغ کل.
+     */
+    const receipts = input.receipts?.length
+      ? input.receipts
+      : [
+          {
+            key: 'Cash' as const,
+            amount: Number(input.receiptAmount),
+            attr: {
+              DESCRIPTION: input.description || 'ثبت فاکتور فروش از سایت',
+            },
+          },
+        ];
+
+    const receiptsTotal = receipts.reduce(
+      (sum, receipt) => sum + Number(receipt.amount || 0),
+      0,
+    );
+
+    if (Math.abs(receiptsTotal - Number(input.receiptAmount)) > 0.01) {
+      throw new BadRequestException(
+        `جمع مبالغ رسیدهای فاکتور (${receiptsTotal} ریال) با مبلغ فاکتور (${Number(
+          input.receiptAmount,
+        )} ریال) همخوان نیست؛ ارسال به راهکاران متوقف شد.`,
+      );
+    }
+
     const payload = {
       document,
 
-      receipts: [
-        {
-          key: 'Cash',
-          amount: Number(input.receiptAmount),
-          attr: {
-            DESCRIPTION: input.description || 'ثبت فاکتور فروش از سایت',
-          },
-        },
-      ],
+      receipts,
 
       payments: [],
     };
@@ -2185,6 +2235,21 @@ export class RahkaranService implements OnModuleInit, OnModuleDestroy {
       logCtx.stage = 'save_invoice';
 
       // =====================================================
+      // نگاشت روش پرداخت سفارش به رسیدهای فاکتور
+      //
+      // درگاه اعتباری (دیجی‌پی/تارا/اسنپ‌پی) → ThirdPartyCoupon؛
+      // زرین‌پال/ملت/پرداخت کامل با کیف پول → همان Cash قدیمی.
+      //
+      // خطای نگاشت عمداً بلعیده نمی‌شود: ثبت سفارش اعتباری به‌صورت Cash
+      // خطای مالی ماندگار است؛ مسیر ردیابی تلاش را failed و retry را
+      // انجام می‌دهد.
+      // =====================================================
+
+      const mappedReceipts = this.paymentMappingService
+        ? await this.paymentMappingService.resolveInvoiceReceipts(order, logCtx)
+        : undefined;
+
+      // =====================================================
       // ثبت فاکتور
       // =====================================================
 
@@ -2197,6 +2262,9 @@ export class RahkaranService implements OnModuleInit, OnModuleDestroy {
           receiptAmount: Number(order.finalPrice) * 10,
 
           description: `Order ${order.orderNumber}`,
+
+          // undefined ⇒ همان رسید Cash قدیمی (سازگاری کامل با عقب)
+          receipts: mappedReceipts,
         },
         logCtx,
       );
