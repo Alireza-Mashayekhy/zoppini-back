@@ -35,6 +35,7 @@ import { PromotionsModule } from './promotions/promotions.module';
 import { RahkaranModule } from './rahkaran/rahkaran.module';
 import { RedisModule } from './redis/redis.module';
 import { ReportsModule } from './reports/reports.module';
+import { ReturnsModule } from './returns/returns.module';
 import { SeoModule } from './seo/seo.module';
 import { SiteImagesModule } from './site-images/site-images.module';
 import { SitemapModule } from './sitemap/sitemap.module';
@@ -77,6 +78,7 @@ import { WishlistModule } from './wishlist/wishlist.module';
     ProductsModule,
     CartsModule,
     OrdersModule,
+    ReturnsModule,
     ClubModule,
     WishlistModule,
     AddressesModule,

@@ -22,6 +22,7 @@ import { SequentialSaleDiscounts1806000000000 } from 'src/migrations/18060000000
 import { CartDiscountEligibility1807000000000 } from 'src/migrations/1807000000000-CartDiscountEligibility';
 import { RahkaranReconciliationAndLoyaltyTracking1808000000000 } from 'src/migrations/1808000000000-RahkaranReconciliationAndLoyaltyTracking';
 import { FixUserLoyaltyMemberSyncedAtColumn1809000000000 } from 'src/migrations/1809000000000-FixUserLoyaltyMemberSyncedAtColumn';
+import { ReturnManagementSystem1810000000000 } from 'src/migrations/1810000000000-ReturnManagementSystem';
 import { DataSource } from 'typeorm';
 
 export default new DataSource({
@@ -51,6 +52,7 @@ export default new DataSource({
     CartDiscountEligibility1807000000000,
     RahkaranReconciliationAndLoyaltyTracking1808000000000,
     FixUserLoyaltyMemberSyncedAtColumn1809000000000,
+    ReturnManagementSystem1810000000000,
   ],
   synchronize: false,
 });

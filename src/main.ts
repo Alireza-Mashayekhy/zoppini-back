@@ -80,6 +80,7 @@ async function bootstrap() {
     allowedHeaders: [
       'Content-Type',
       'Authorization',
+      'Idempotency-Key',
       'X-Guest-ID',
       'X-Analytics-Context',
       'X-Torob-Attribution',

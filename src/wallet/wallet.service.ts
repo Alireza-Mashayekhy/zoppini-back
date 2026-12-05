@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 
 import { Wallet } from './entities/wallet.entity';
 import {
@@ -18,6 +18,9 @@ export interface WalletMutationOptions {
 
   /** داده‌های تکمیلی که روی تراکنش ذخیره می‌شود (orderId، ...) */
   meta?: Record<string, any>;
+
+  /** اجرای اتمیک داخل یک تراکنش بیرونی (مثلاً بازگشت وجه مرجوعی کالا) */
+  manager?: EntityManager;
 }
 
 interface WalletMutationParams {
@@ -183,6 +186,7 @@ export class WalletService {
         meta: options.meta,
       },
       key,
+      options.manager,
     );
   }
 
@@ -207,6 +211,7 @@ export class WalletService {
         meta: options.meta,
       },
       key,
+      options.manager,
     );
   }
 
@@ -231,6 +236,7 @@ export class WalletService {
         meta: options.meta,
       },
       key,
+      options.manager,
     );
   }
 
@@ -319,111 +325,129 @@ export class WalletService {
     userId: number,
     params: WalletMutationParams,
     transactionKey: string,
+    externalManager?: EntityManager,
   ): Promise<WalletTransaction> {
     this.assertAmount(params.amount);
 
-    try {
-      return await this.dataSource.transaction(async manager => {
-        // ۱. idempotency
-        const existing = await manager.findOne(WalletTransaction, {
-          where: { transactionKey },
+    const executeInManager = async (manager: EntityManager) => {
+      // ۱. idempotency
+      const existing = await manager.findOne(WalletTransaction, {
+        where: { transactionKey },
+        relations: { wallet: true },
+      });
+
+      if (existing) {
+        return existing;
+      }
+
+      const supportsPessimisticLock =
+        manager.connection?.options?.type === 'mysql';
+
+      // ۲. قفل رکورد کیف پول تا تغییرات همزمان روی موجودی از هم سربزنند
+      let wallet = await manager.findOne(Wallet, {
+        where: { user: { id: userId } },
+        ...(supportsPessimisticLock
+          ? { lock: { mode: 'pessimistic_write' as const } }
+          : {}),
+      });
+
+      if (!wallet) {
+        wallet = manager.create(Wallet, {
+          user: { id: userId },
+          balance: 0,
+          totalCharged: 0,
+          totalSpent: 0,
+          totalRefunded: 0,
         });
 
-        if (existing) {
-          return existing;
-        }
+        try {
+          wallet = await manager.save(Wallet, wallet);
+        } catch (error) {
+          if (this.isDuplicateKeyError(error)) {
+            // یک تراکنش همزمان کیف پول را ساخته است
+            wallet = await manager.findOne(Wallet, {
+              where: { user: { id: userId } },
+              ...(supportsPessimisticLock
+                ? { lock: { mode: 'pessimistic_write' as const } }
+                : {}),
+            });
 
-        // ۲. قفل رکورد کیف پول تا تغییرات همزمان روی موجودی از هم سربزنند
-        let wallet = await manager.findOne(Wallet, {
-          where: { user: { id: userId } },
-          lock: { mode: 'pessimistic_write' },
-        });
-
-        if (!wallet) {
-          wallet = manager.create(Wallet, {
-            user: { id: userId },
-            balance: 0,
-            totalCharged: 0,
-            totalSpent: 0,
-            totalRefunded: 0,
-          });
-
-          try {
-            wallet = await manager.save(Wallet, wallet);
-          } catch (error) {
-            if (this.isDuplicateKeyError(error)) {
-              // یک تراکنش همزمان کیف پول را ساخته است
-              wallet = await manager.findOne(Wallet, {
-                where: { user: { id: userId } },
-              });
-
-              if (!wallet) {
-                throw error;
-              }
-            } else {
+            if (!wallet) {
               throw error;
             }
+          } else {
+            throw error;
           }
         }
+      }
 
-        // ۳. محاسبهٔ موجودی جدید
-        const balance = Number(wallet.balance);
-        const amount = Number(params.amount);
-        let newBalance: number;
+      // ۳. محاسبهٔ موجودی جدید
+      const balance = Number(wallet.balance);
+      const amount = Number(params.amount);
+      let newBalance: number;
 
-        if (params.direction === WalletTransactionDirection.CREDIT) {
-          newBalance = balance + amount;
-        } else {
-          if (balance < amount) {
-            throw new BadRequestException('موجودی کیف پول کافی نیست');
-          }
-
-          newBalance = balance - amount;
+      if (params.direction === WalletTransactionDirection.CREDIT) {
+        newBalance = balance + amount;
+      } else {
+        if (balance < amount) {
+          throw new BadRequestException('موجودی کیف پول کافی نیست');
         }
 
-        wallet.balance = newBalance;
-        this.applyTotals(wallet, params, amount);
+        newBalance = balance - amount;
+      }
 
-        await manager.save(Wallet, wallet);
+      wallet.balance = newBalance;
+      this.applyTotals(wallet, params, amount);
 
-        // ۴. ثبت در ledger
-        const transaction = manager.create(WalletTransaction, {
-          wallet,
-          transactionKey,
-          type: params.type,
-          direction: params.direction,
-          amount,
-          balanceAfter: newBalance,
-          description: params.description ?? null,
-          meta: params.meta ?? null,
-          status: WalletTransactionStatus.SUCCESS,
-        });
+      await manager.save(Wallet, wallet);
 
-        await manager.save(WalletTransaction, transaction);
-
-        // اگر این تراکنش «برگشت» است، تراکنش اصلی را REVERSED علامت می‌زنیم
-        if (
-          params.type === WalletTransactionType.REVERSAL &&
-          params.reversedTransaction
-        ) {
-          await manager.update(
-            WalletTransaction,
-            { id: params.reversedTransaction.id },
-            { status: WalletTransactionStatus.REVERSED },
-          );
-        }
-
-        return transaction;
+      // ۴. ثبت در ledger
+      const transaction = manager.create(WalletTransaction, {
+        wallet,
+        transactionKey,
+        type: params.type,
+        direction: params.direction,
+        amount,
+        balanceAfter: newBalance,
+        description: params.description ?? null,
+        meta: params.meta ?? null,
+        status: WalletTransactionStatus.SUCCESS,
       });
+
+      await manager.save(WalletTransaction, transaction);
+
+      // اگر این تراکنش «برگشت» است، تراکنش اصلی را REVERSED علامت می‌زنیم
+      if (
+        params.type === WalletTransactionType.REVERSAL &&
+        params.reversedTransaction
+      ) {
+        await manager.update(
+          WalletTransaction,
+          { id: params.reversedTransaction.id },
+          { status: WalletTransactionStatus.REVERSED },
+        );
+      }
+
+      return transaction;
+    };
+
+    try {
+      if (externalManager) {
+        return await executeInManager(externalManager);
+      }
+
+      return await this.dataSource.transaction(executeInManager);
     } catch (error) {
       /*
        * دو فراخوانی همزمان با یک transactionKey: اولی commit کرده و دومی
        * به unique constraint می‌خورد؛ تراکنشِ ثبت‌شده را برگردان تا
        * caller رفتار idempotent ببیند.
+       * اگر داخل تراکنش بیرونی هستیم، اجازه می‌دهیم caller تصمیم بگیرد.
        */
-      if (this.isDuplicateKeyError(error)) {
+      if (!externalManager && this.isDuplicateKeyError(error)) {
         const existing = await this.txRepo.findOne({
           where: { transactionKey },
+          relations: { wallet: true },
         });
 
         if (existing) {
