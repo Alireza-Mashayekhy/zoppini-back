@@ -17,7 +17,7 @@ import {
   RahkaranGatewayPaymentInfo,
   RahkaranInvoiceReceipt,
   RahkaranPaymentClassification,
-  resolveCouponTypesFromEnv,
+  resolveSettlementsFromEnv,
 } from './rahkaran-payment-mapping';
 
 /**
@@ -86,7 +86,7 @@ export class RahkaranPaymentMappingService {
       const { receipts, classification } = buildInvoiceReceipts({
         finalPriceRial: Number(order.finalPrice) * 10,
         payment: gatewayInfo,
-        couponTypes: resolveCouponTypesFromEnv(key => this.configValue(key)),
+        settlements: resolveSettlementsFromEnv(key => this.configValue(key)),
         description: `Order ${order.orderNumber}`,
       });
 
@@ -242,7 +242,7 @@ export class RahkaranPaymentMappingService {
         attempt: ctx?.attempt,
         strategy: classification.strategy,
         gateway: classification.gateway,
-        couponType: classification.couponType,
+        attrId: classification.attrId,
         couponAmountRial: classification.couponAmountRial,
         cashAmountRial: classification.cashAmountRial,
         invoiceTotalRial: classification.invoiceTotalRial,

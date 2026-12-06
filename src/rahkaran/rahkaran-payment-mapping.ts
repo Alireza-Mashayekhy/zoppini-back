@@ -10,10 +10,14 @@ import { PaymentGateway } from 'src/payment/entities/payment.entity';
  * تارا و اسنپ‌پی هم به‌صورت فروش نقدی در راهکاران ثبت می‌شدند.
  *
  * ── راه‌حل (ایزوله و سازگار با عقب) ───────────────────────────────────────
- * - درگاه‌های اعتباری (دیجی‌پی/تارا/اسنپ‌پی) → رسید `ThirdPartyCoupon`
- *   با `couponType` (شناسهٔ نوع کوپن در راهکاران)، `number` (شمارهٔ تراکنش
- *   واقعی درگاه — هیچ‌وقت عدد تصادفی) و `description`.
- * - زرین‌پال/ملت/سفارش بدون ردیف پرداخت → همان رسید `Cash` قبلی (بدون تغییر).
+ * - درگاه‌های اعتباری (دیجی‌پی/تارا/اسنپ‌پی) → رسید `ThirdPartyCoupon` با
+ *   فيلدهای تسویه‌ی شخص ثالث:
+ *     • `settlementMethodGroupId` (مجموعهٔ روش تسویه، ثابت = ۳۱)
+ *     • `settlementMethodId` (روش تسویه‌ی درگاه: اسنپ‌پی ۲۱، دیجی‌پی ۲۲، تارا ۲۳)
+ *     • `settlementPolicyId` (سیاست تسویه، ثابت = ۲۵)
+ *     • `attr.Count` (ثابت = ۱)
+ *     • `attr.id` (شناسهٔ کیف پول شخص ثالث: اسنپ‌پی ۱، دیجی‌پی ۲، تارا ۳)
+ * - زرین‌پال/ملت/سفارش بدون ردیف پرداخت → همان رسد `Cash` قبلی (بدون تغییر).
  * - پرداخت ترکیبی: مبلغِ تسویه‌شده از درگاه اعتباری (`payments.amount`، ریال)
  *   به ThirdPartyCoupon می‌رود و باقیمانده (سهم کیف پول داخلی/اعتبار باشگاه)
  *   به‌صورت Cash می‌ماند؛ جمع رسیده‌ها همیشه برابر مبلغ فاکتور است.
@@ -29,6 +33,13 @@ export interface RahkaranInvoiceReceipt {
   key: RahkaranReceiptKey;
   /** مبلغ به ریال */
   amount: number;
+  /**
+   * فقط برای رسید ThirdPartyCoupon: فيلدهای تسویه‌ی شخص ثالث بر اساس
+   * قرارداد راهکاران. رسید Cash این مقادیر را ندارد.
+   */
+  settlementMethodGroupId?: number;
+  settlementMethodId?: number;
+  settlementPolicyId?: number;
   attr: Record<string, unknown>;
 }
 
@@ -74,52 +85,96 @@ export const RAHKARAN_CREDIT_GATEWAYS: ReadonlySet<PaymentGateway> = new Set([
   PaymentGateway.SNAPPAY,
 ]);
 
-/** برچسب فارسی درگاه برای description رسید ThirdPartyCoupon. */
-const CREDIT_GATEWAY_LABELS_FA: Record<PaymentGateway, string> = {
-  [PaymentGateway.DIGIPAY]: 'دیجی‌پی',
-  [PaymentGateway.TARA]: 'تارا',
-  [PaymentGateway.SNAPPAY]: 'اسنپ‌پی',
-  [PaymentGateway.ZARINPAL]: 'زرین‌پال',
-  [PaymentGateway.MELLAT]: 'ملت',
-};
-
-export interface RahkaranCouponTypeMapping {
-  snappay: string;
-  digipay: string;
-  tara: string;
+/**
+ * نگاشت درگاه اعتباری → فيلدهای تسویه‌ی شخص ثالث راهکاران:
+ *   - `attrId`: شناسهٔ کیف پول شخص ثالث (اسنپ‌پی ۱، دیجی‌پی ۲، تارا ۳)
+ *   - `settlementMethodId`: روش تسویه‌ی درگاه (اسنپ‌پی ۲۱، دیجی‌پی ۲۲، تارا ۲۳)
+ *
+ * این مقادیر عمداً به‌صورت شناسهٔ عددی انتخاب شده‌اند چون بقیهٔ کنتراکت
+ * SaveInvoice راهکاران (productId، unitId، inventoryId، settlementPolicyId و …)
+ * همه شناسهٔ عددی‌اند. اگر در تست یا محیط‌های دیگر راهکاران مقدار دیگری
+ * بخواهد، بدون تغییر کد از متغیرهای محیطی زیر قابل تغییر است:
+ *   RAHKARAN_ATTR_ID_SNAPPAY / RAHKARAN_ATTR_ID_DIGIPAY / RAHKARAN_ATTR_ID_TARA
+ *   RAHKARAN_SETTLEMENT_METHOD_SNAPPAY / …_DIGIPAY / …_TARA
+ */
+export interface RahkaranThirdPartySettlement {
+  /** attr.id — شناسهٔ کیف پول شخص ثالث */
+  attrId: number;
+  /** settlementMethodId — روش تسویه‌ی درگاه */
+  settlementMethodId: number;
 }
 
-/**
- * نگاشت پیش‌فرض درگاه → شناسهٔ نوع کیف پول شخص ثالث راهکاران:
- *   ۱ = کیف پول اسنپ پی، ۲ = کیف پول دیجی پی، ۳ = کیف پول تارا
- *
- * شناسهٔ عددی به‌عنوان پیش‌فرض انتخاب شده چون بقیهٔ کنتراکت SaveInvoice
- * راهکاران (productId، unitId، inventoryId، settlementPolicyId و …) همه
- * شناسهٔ عددی‌اند. اگر در تست، راهکاران مقدار دیگری (مثل عنوان دقیق) را
- * بخواهد، بدون تغییر کد از متغیرهای محیطی زیر قابل تغییر است:
- *   RAHKARAN_COUPON_TYPE_SNAPPAY / RAHKARAN_COUPON_TYPE_DIGIPAY /
- *   RAHKARAN_COUPON_TYPE_TARA
- */
-export const DEFAULT_COUPON_TYPES: RahkaranCouponTypeMapping = {
-  snappay: '1',
-  digipay: '2',
-  tara: '3',
+export type RahkaranThirdPartySettlements = Record<
+  'snappay' | 'digipay' | 'tara',
+  RahkaranThirdPartySettlement
+>;
+
+/** مقادیر پیش‌فرض تسویه‌ی شخص ثالث راهکاران. */
+export const DEFAULT_THIRD_PARTY_SETTLEMENTS: RahkaranThirdPartySettlements = {
+  snappay: { attrId: 1, settlementMethodId: 21 },
+  digipay: { attrId: 2, settlementMethodId: 22 },
+  tara: { attrId: 3, settlementMethodId: 23 },
 };
 
-export function resolveCouponTypesFromEnv(
+/**
+ * فیلدهای ثابت رسید ThirdPartyCoupon در راهکاران:
+ * - `settlementMethodGroupId`: مجموعهٔ روش تسویه (ثابت)
+ * - `settlementPolicyId`: سیاست تسویه (ثابت)
+ * - `attr.Count`: تعداد واحد (ثابت)
+ */
+export const THIRD_PARTY_SETTLEMENT_METHOD_GROUP_ID = 31;
+export const THIRD_PARTY_SETTLEMENT_POLICY_ID = 25;
+export const THIRD_PARTY_COUNT = 1;
+
+/**
+ * تخصیص مقادیر تسویه از متغیرهای محیطی (با مقادیر پیش‌فرض DEFAULT).
+ * مقادیر عددی است؛ مقدار نامعتبر/خطا به مقدمِ default برمی‌گردد.
+ */
+export function resolveSettlementsFromEnv(
   get?: (key: string) => string | undefined,
-): RahkaranCouponTypeMapping {
+): RahkaranThirdPartySettlements {
+  const num = (value: string | undefined, fallback: number): number => {
+    if (value === undefined || value === '') return fallback;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  };
+
   return {
-    snappay:
-      get?.('RAHKARAN_COUPON_TYPE_SNAPPAY') || DEFAULT_COUPON_TYPES.snappay,
-    digipay:
-      get?.('RAHKARAN_COUPON_TYPE_DIGIPAY') || DEFAULT_COUPON_TYPES.digipay,
-    tara: get?.('RAHKARAN_COUPON_TYPE_TARA') || DEFAULT_COUPON_TYPES.tara,
+    snappay: {
+      attrId: num(
+        get?.('RAHKARAN_ATTR_ID_SNAPPAY'),
+        DEFAULT_THIRD_PARTY_SETTLEMENTS.snappay.attrId,
+      ),
+      settlementMethodId: num(
+        get?.('RAHKARAN_SETTLEMENT_METHOD_SNAPPAY'),
+        DEFAULT_THIRD_PARTY_SETTLEMENTS.snappay.settlementMethodId,
+      ),
+    },
+    digipay: {
+      attrId: num(
+        get?.('RAHKARAN_ATTR_ID_DIGIPAY'),
+        DEFAULT_THIRD_PARTY_SETTLEMENTS.digipay.attrId,
+      ),
+      settlementMethodId: num(
+        get?.('RAHKARAN_SETTLEMENT_METHOD_DIGIPAY'),
+        DEFAULT_THIRD_PARTY_SETTLEMENTS.digipay.settlementMethodId,
+      ),
+    },
+    tara: {
+      attrId: num(
+        get?.('RAHKARAN_ATTR_ID_TARA'),
+        DEFAULT_THIRD_PARTY_SETTLEMENTS.tara.attrId,
+      ),
+      settlementMethodId: num(
+        get?.('RAHKARAN_SETTLEMENT_METHOD_TARA'),
+        DEFAULT_THIRD_PARTY_SETTLEMENTS.tara.settlementMethodId,
+      ),
+    },
   };
 }
 
 export type RahkaranReceiptStrategy =
-  /** رفتار قدیمی: کل فاکتور یک رسید Cash */
+  /** رفتار قدیمی: کل فاکتور یک رسد Cash */
   | 'cash_full'
   /** درگاه اعتباری: ThirdPartyCoupon (+ Cash برای باقیماندهٔ ترکیبی) */
   | 'third_party_coupon';
@@ -128,8 +183,8 @@ export type RahkaranReceiptStrategy =
 export interface RahkaranPaymentClassification {
   strategy: RahkaranReceiptStrategy;
   gateway: string | null;
-  /** مقدار couponType که در payload ارسال می‌شود (شناسهٔ راهکاران یا override محیطی) */
-  couponType: string | null;
+  /** مقدار attr.id که در payload ارسال می‌شود */
+  attrId: number | null;
   couponAmountRial: number;
   cashAmountRial: number;
   invoiceTotalRial: number;
@@ -144,8 +199,8 @@ export interface BuildInvoiceReceiptsInput {
   /** مبلغ نهایی فاکتور به ریال (همان receiptAmount قدیمی = finalPrice × ۱۰) */
   finalPriceRial: number;
   payment: RahkaranGatewayPaymentInfo | null;
-  couponTypes: RahkaranCouponTypeMapping;
-  /** توضیح پایه (مثل `Order ORD-…`) برای attr رسیدها */
+  settlements: RahkaranThirdPartySettlements;
+  /** توضیح پایه (مثل `Order ORD-…`) برای attr رسید Cash */
   description: string;
 }
 
@@ -172,49 +227,36 @@ function buildCashReceipt(
 
 function buildThirdPartyCouponReceipt(input: {
   amount: number;
-  couponType: string;
-  referenceNumber: string;
-  description: string;
+  settlement: RahkaranThirdPartySettlement;
 }): RahkaranInvoiceReceipt {
   return {
     key: 'ThirdPartyCoupon',
+    settlementMethodGroupId: THIRD_PARTY_SETTLEMENT_METHOD_GROUP_ID,
+    settlementMethodId: input.settlement.settlementMethodId,
+    settlementPolicyId: THIRD_PARTY_SETTLEMENT_POLICY_ID,
     amount: input.amount,
     attr: {
-      couponType: input.couponType,
-      number: input.referenceNumber,
-      description: input.description,
+      Count: THIRD_PARTY_COUNT,
+      id: input.settlement.attrId,
     },
   };
 }
 
-function couponTypeFor(
+function settlementFor(
   gateway: PaymentGateway,
-  couponTypes: RahkaranCouponTypeMapping,
-): string {
+  settlements: RahkaranThirdPartySettlements,
+): RahkaranThirdPartySettlement {
   switch (gateway) {
     case PaymentGateway.SNAPPAY:
-      return couponTypes.snappay;
+      return settlements.snappay;
     case PaymentGateway.DIGIPAY:
-      return couponTypes.digipay;
+      return settlements.digipay;
     case PaymentGateway.TARA:
-      return couponTypes.tara;
+      return settlements.tara;
     default:
       // فقط برای type-safety؛ مسیر فراخوانی نباید اینجا برسد.
-      return DEFAULT_COUPON_TYPES.digipay;
+      return DEFAULT_THIRD_PARTY_SETTLEMENTS.digipay;
   }
-}
-
-function couponDescription(
-  payment: RahkaranGatewayPaymentInfo,
-  baseDescription: string,
-): string {
-  const label = CREDIT_GATEWAY_LABELS_FA[payment.gateway] ?? payment.gateway;
-
-  if (payment.gateway === PaymentGateway.DIGIPAY && payment.creditProvider) {
-    return `خرید اعتباری دیجی‌پی (${payment.creditProvider}) — ${baseDescription}`;
-  }
-
-  return `خرید اعتباری ${label} — ${baseDescription}`;
 }
 
 /**
@@ -224,7 +266,7 @@ function couponDescription(
  * - جمع `amount` رسیده‌ها همیشه برابر `finalPriceRial` است (تغییر نکردن
  *   جمع فاکتور).
  * - در نبود ردیف پرداخت یا برای درگاه‌های نقدی، خروجی دقیقاً همان رفتار
- *   قدیمی (یک رسید Cash به مبلغ کل) است.
+ *   قدیمی (یک رسد Cash به مبلغ کل) است.
  */
 export function buildInvoiceReceipts(
   input: BuildInvoiceReceiptsInput,
@@ -235,7 +277,7 @@ export function buildInvoiceReceipts(
   const baseClassification: RahkaranPaymentClassification = {
     strategy: 'cash_full',
     gateway: payment?.gateway ?? null,
-    couponType: null,
+    attrId: null,
     couponAmountRial: 0,
     cashAmountRial: invoiceTotal,
     invoiceTotalRial: invoiceTotal,
@@ -264,10 +306,12 @@ export function buildInvoiceReceipts(
    */
   const couponAmount = Math.min(Number(payment.amountRial), invoiceTotal);
 
+  const settlement = settlementFor(payment.gateway, input.settlements);
+
   const classification: RahkaranPaymentClassification = {
     ...baseClassification,
     strategy: 'third_party_coupon',
-    couponType: couponTypeFor(payment.gateway, input.couponTypes),
+    attrId: settlement.attrId,
     couponAmountRial: couponAmount,
     cashAmountRial: Math.max(0, invoiceTotal - couponAmount),
     amountClamped: couponAmount !== Number(payment.amountRial),
@@ -276,9 +320,7 @@ export function buildInvoiceReceipts(
   const receipts: RahkaranInvoiceReceipt[] = [
     buildThirdPartyCouponReceipt({
       amount: couponAmount,
-      couponType: classification.couponType as string,
-      referenceNumber: payment.referenceNumber ?? '',
-      description: couponDescription(payment, input.description),
+      settlement,
     }),
   ];
 

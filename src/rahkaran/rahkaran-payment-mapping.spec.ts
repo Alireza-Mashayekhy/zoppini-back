@@ -5,10 +5,10 @@ import { Payment, PaymentGateway } from 'src/payment/entities/payment.entity';
 import { RahkaranService } from './rahkaran.service';
 import {
   buildInvoiceReceipts,
-  DEFAULT_COUPON_TYPES,
+  DEFAULT_THIRD_PARTY_SETTLEMENTS,
   RahkaranGatewayPaymentInfo,
   RahkaranInvoiceReceipt,
-  resolveCouponTypesFromEnv,
+  resolveSettlementsFromEnv,
 } from './rahkaran-payment-mapping';
 import { RahkaranPaymentMappingService } from './rahkaran-payment-mapping.service';
 
@@ -32,72 +32,77 @@ function gatewayInfo(
 }
 
 describe('buildInvoiceReceipts (payment method → Rahkaran receipt)', () => {
-  it('maps SnappPay to ThirdPartyCoupon with coupon type 1 and the real transaction number', () => {
+  it('maps SnappPay to ThirdPartyCoupon with settlement method 21 and attr.id 1', () => {
     const { receipts, classification } = buildInvoiceReceipts({
       finalPriceRial: INVOICE_TOTAL_RIAL,
       payment: gatewayInfo({ gateway: PaymentGateway.SNAPPAY }),
-      couponTypes: DEFAULT_COUPON_TYPES,
+      settlements: DEFAULT_THIRD_PARTY_SETTLEMENTS,
       description: DESCRIPTION,
     });
 
     expect(receipts).toHaveLength(1);
     expect(receipts[0]).toEqual({
       key: 'ThirdPartyCoupon',
+      settlementMethodGroupId: 31,
+      settlementMethodId: 21,
+      settlementPolicyId: 25,
       amount: INVOICE_TOTAL_RIAL,
       attr: {
-        couponType: '1',
-        number: 'REF-123456',
-        description: `خرید اعتباری اسنپ‌پی — ${DESCRIPTION}`,
+        Count: 1,
+        id: 1,
       },
     });
     expect(classification.strategy).toBe('third_party_coupon');
-    expect(classification.couponType).toBe('1');
+    expect(classification.attrId).toBe(1);
     expect(classification.amountClamped).toBe(false);
   });
 
-  it('maps DigiPay to ThirdPartyCoupon with coupon type 2 and the credit provider in the description', () => {
+  it('maps DigiPay to ThirdPartyCoupon with settlement method 22 and attr.id 2', () => {
     const { receipts, classification } = buildInvoiceReceipts({
       finalPriceRial: INVOICE_TOTAL_RIAL,
       payment: gatewayInfo({
         gateway: PaymentGateway.DIGIPAY,
         creditProvider: 'فnama',
       }),
-      couponTypes: DEFAULT_COUPON_TYPES,
+      settlements: DEFAULT_THIRD_PARTY_SETTLEMENTS,
       description: DESCRIPTION,
     });
 
     expect(receipts[0]).toMatchObject({
       key: 'ThirdPartyCoupon',
+      settlementMethodGroupId: 31,
+      settlementMethodId: 22,
+      settlementPolicyId: 25,
       amount: INVOICE_TOTAL_RIAL,
       attr: {
-        couponType: '2',
-        number: 'REF-123456',
+        Count: 1,
+        id: 2,
       },
     });
-    expect(receipts[0].attr.description).toContain('دیجی‌پی (فnama)');
-    expect(classification.couponType).toBe('2');
+    expect(classification.attrId).toBe(2);
   });
 
-  it('maps Tara to ThirdPartyCoupon with coupon type 3', () => {
+  it('maps Tara to ThirdPartyCoupon with settlement method 23 and attr.id 3', () => {
     const { receipts, classification } = buildInvoiceReceipts({
       finalPriceRial: INVOICE_TOTAL_RIAL,
       payment: gatewayInfo({ gateway: PaymentGateway.TARA }),
-      couponTypes: DEFAULT_COUPON_TYPES,
+      settlements: DEFAULT_THIRD_PARTY_SETTLEMENTS,
       description: DESCRIPTION,
     });
 
     expect(receipts[0]).toMatchObject({
       key: 'ThirdPartyCoupon',
-      attr: { couponType: '3', number: 'REF-123456' },
+      settlementMethodId: 23,
+      attr: { Count: 1, id: 3 },
     });
-    expect(classification.couponType).toBe('3');
+    expect(classification.attrId).toBe(3);
   });
 
   it('keeps Zarinpal on the legacy full-cash receipt', () => {
     const { receipts, classification } = buildInvoiceReceipts({
       finalPriceRial: INVOICE_TOTAL_RIAL,
       payment: gatewayInfo({ gateway: PaymentGateway.ZARINPAL }),
-      couponTypes: DEFAULT_COUPON_TYPES,
+      settlements: DEFAULT_THIRD_PARTY_SETTLEMENTS,
       description: DESCRIPTION,
     });
 
@@ -116,7 +121,7 @@ describe('buildInvoiceReceipts (payment method → Rahkaran receipt)', () => {
     const { receipts } = buildInvoiceReceipts({
       finalPriceRial: INVOICE_TOTAL_RIAL,
       payment: gatewayInfo({ gateway: PaymentGateway.MELLAT }),
-      couponTypes: DEFAULT_COUPON_TYPES,
+      settlements: DEFAULT_THIRD_PARTY_SETTLEMENTS,
       description: DESCRIPTION,
     });
 
@@ -129,7 +134,7 @@ describe('buildInvoiceReceipts (payment method → Rahkaran receipt)', () => {
     const { receipts, classification } = buildInvoiceReceipts({
       finalPriceRial: INVOICE_TOTAL_RIAL,
       payment: null,
-      couponTypes: DEFAULT_COUPON_TYPES,
+      settlements: DEFAULT_THIRD_PARTY_SETTLEMENTS,
       description: DESCRIPTION,
     });
 
@@ -155,15 +160,16 @@ describe('buildInvoiceReceipts (payment method → Rahkaran receipt)', () => {
         gateway: PaymentGateway.DIGIPAY,
         amountRial: gatewayShare,
       }),
-      couponTypes: DEFAULT_COUPON_TYPES,
+      settlements: DEFAULT_THIRD_PARTY_SETTLEMENTS,
       description: DESCRIPTION,
     });
 
     expect(receipts).toHaveLength(2);
     expect(receipts[0]).toMatchObject({
       key: 'ThirdPartyCoupon',
+      settlementMethodId: 22,
       amount: gatewayShare,
-      attr: { couponType: '2' },
+      attr: { Count: 1, id: 2 },
     });
     expect(receipts[1]).toMatchObject({
       key: 'Cash',
@@ -183,7 +189,7 @@ describe('buildInvoiceReceipts (payment method → Rahkaran receipt)', () => {
         gateway: PaymentGateway.TARA,
         amountRial: INVOICE_TOTAL_RIAL + 500,
       }),
-      couponTypes: DEFAULT_COUPON_TYPES,
+      settlements: DEFAULT_THIRD_PARTY_SETTLEMENTS,
       description: DESCRIPTION,
     });
 
@@ -193,22 +199,35 @@ describe('buildInvoiceReceipts (payment method → Rahkaran receipt)', () => {
     expect(classification.cashAmountRial).toBe(0);
   });
 
-  it('uses the env-provided coupon type value verbatim (ID or title) without inventing one', () => {
+  it('uses the env-provided settlement values verbatim (IDs) without inventing one', () => {
     const { receipts } = buildInvoiceReceipts({
       finalPriceRial: INVOICE_TOTAL_RIAL,
       payment: gatewayInfo({ gateway: PaymentGateway.SNAPPAY }),
-      couponTypes: resolveCouponTypesFromEnv(() => 'کیف پول اسنپ پی'),
+      settlements: resolveSettlementsFromEnv(() => '7'),
       description: DESCRIPTION,
     });
 
-    expect(receipts[0].attr.couponType).toBe('کیف پول اسنپ پی');
+    // `7` به هر دو فیلد attr.id و settlementMethodId می‌رود؛ این‌جا فقط attr.id را بررسی می‌کنیم.
+    expect(receipts[0].attr.id).toBe(7);
   });
 
-  it('defaults coupon types to the Rahkaran wallet IDs 1/2/3', () => {
-    expect(resolveCouponTypesFromEnv()).toEqual({
-      snappay: '1',
-      digipay: '2',
-      tara: '3',
+  it('falls back to defaults when an env settlement value is invalid', () => {
+    const settlements = resolveSettlementsFromEnv(() => 'NaN');
+
+    expect(settlements.snappay).toEqual({
+      attrId: 1,
+      settlementMethodId: 21,
+    });
+  });
+
+  it('defaults settlement mappings to the Rahkaran IDs (attr 1/2/3, method 21/22/23)', () => {
+    expect(resolveSettlementsFromEnv()).toEqual(
+      DEFAULT_THIRD_PARTY_SETTLEMENTS,
+    );
+    expect(DEFAULT_THIRD_PARTY_SETTLEMENTS).toEqual({
+      snappay: { attrId: 1, settlementMethodId: 21 },
+      digipay: { attrId: 2, settlementMethodId: 22 },
+      tara: { attrId: 3, settlementMethodId: 23 },
     });
   });
 });
@@ -240,7 +259,8 @@ describe('RahkaranPaymentMappingService', () => {
 
   afterEach(() => {
     delete process.env.RAHKARAN_PAYMENT_MAPPING_ENABLED;
-    delete process.env.RAHKARAN_COUPON_TYPE_SNAPPAY;
+    delete process.env.RAHKARAN_ATTR_ID_SNAPPAY;
+    delete process.env.RAHKARAN_SETTLEMENT_METHOD_SNAPPAY;
   });
 
   it('resolves the successful snappay payment row into a ThirdPartyCoupon receipt', async () => {
@@ -265,8 +285,11 @@ describe('RahkaranPaymentMappingService', () => {
     expect(receipts).toHaveLength(1);
     expect(receipts![0]).toMatchObject({
       key: 'ThirdPartyCoupon',
+      settlementMethodGroupId: 31,
+      settlementMethodId: 21,
+      settlementPolicyId: 25,
       amount: 12_500_000,
-      attr: { couponType: '1', number: 'SNP-SETTLE-1' },
+      attr: { Count: 1, id: 1 },
     });
   });
 
@@ -288,11 +311,11 @@ describe('RahkaranPaymentMappingService', () => {
 
     const receipts = await service.resolveInvoiceReceipts(ORDER);
 
-    expect(receipts![0].attr.number).toBe('RRN-NEW');
-    expect(receipts![0].attr.couponType).toBe('3');
+    expect(receipts![0].attr.id).toBe(3);
+    expect(receipts![0].settlementMethodId).toBe(23);
   });
 
-  it('falls back through the reference chain (saleReferenceId → channelRefNumber → providerId → refId)', async () => {
+  it('resolves the reference chain (saleReferenceId → channelRefNumber → providerId → refId) into the classification log', async () => {
     const service = buildService([
       {
         id: 5,
@@ -304,9 +327,17 @@ describe('RahkaranPaymentMappingService', () => {
       },
     ]);
 
-    const receipts = await service.resolveInvoiceReceipts(ORDER);
+    await service.resolveInvoiceReceipts(ORDER);
 
-    expect(receipts![0].attr.number).toBe('CH-1');
+    const loggedEvents = ((service as any).logger.log.mock.calls as unknown[][])
+      .map(call => call[0])
+      .filter(arg => typeof arg === 'string' && arg.includes('classification'))
+      .map(arg => JSON.parse(arg as string));
+
+    expect(loggedEvents[0]).toMatchObject({
+      event: 'rahkaran.payment.classification',
+      referenceNumber: 'CH-1',
+    });
   });
 
   it('treats an order without a successful payment row (wallet-only) as legacy full cash', async () => {
@@ -385,7 +416,8 @@ describe('RahkaranPaymentMappingService', () => {
 
     const receipts = await service.resolveInvoiceReceipts(ORDER);
 
-    expect(receipts![0].attr.couponType).toBe('2');
+    expect(receipts![0].attr.id).toBe(2);
+    expect(receipts![0].settlementMethodId).toBe(22);
 
     const loggedEvents = ((service as any).logger.log.mock.calls as unknown[][])
       .map(call => call[0])
@@ -396,7 +428,7 @@ describe('RahkaranPaymentMappingService', () => {
       event: 'rahkaran.payment.classification',
       gateway: 'digipay',
       referenceNumber: 'TRK-9',
-      couponType: '2',
+      attrId: 2,
       strategy: 'third_party_coupon',
     });
   });
@@ -553,11 +585,13 @@ describe('RahkaranService + payment mapping (SaveInvoice payload)', () => {
     const mapped: RahkaranInvoiceReceipt[] = [
       {
         key: 'ThirdPartyCoupon',
+        settlementMethodGroupId: 31,
+        settlementMethodId: 21,
+        settlementPolicyId: 25,
         amount: 12_500_000,
         attr: {
-          couponType: '1',
-          number: 'SNP-1',
-          description: 'خرید اعتباری اسنپ‌پی — Order ORD-12345678-1234',
+          Count: 1,
+          id: 1,
         },
       },
     ];
@@ -576,8 +610,11 @@ describe('RahkaranService + payment mapping (SaveInvoice payload)', () => {
     const mapped: RahkaranInvoiceReceipt[] = [
       {
         key: 'ThirdPartyCoupon',
+        settlementMethodGroupId: 31,
+        settlementMethodId: 22,
+        settlementPolicyId: 25,
         amount: 8_000_000,
-        attr: { couponType: '2', number: 'DIGI-1', description: 'd' },
+        attr: { Count: 1, id: 2 },
       },
       {
         key: 'Cash',
@@ -602,8 +639,11 @@ describe('RahkaranService + payment mapping (SaveInvoice payload)', () => {
     const bad: RahkaranInvoiceReceipt[] = [
       {
         key: 'ThirdPartyCoupon',
+        settlementMethodGroupId: 31,
+        settlementMethodId: 21,
+        settlementPolicyId: 25,
         amount: 1,
-        attr: { couponType: '1', number: 'X', description: 'd' },
+        attr: { Count: 1, id: 1 },
       },
     ];
 
