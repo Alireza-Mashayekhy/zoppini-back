@@ -491,19 +491,21 @@ export class SnappayPaymentService {
       : 0;
 
     /*
-     * تخفیفِ گزارش‌شده به اسنپ‌پی فقط تخفیفِ «کد/کوپن» سفارش است. تخفیف‌های
-     * محصول (فروش ویژه) و پروموشن و هدیهٔ اولین خرید قبلاً روی قیمت واحدِ
-     * هر قلم (OrderItem.price) اعمال شده‌اند، پس نباید دوباره در
-     * discountAmount لحاظ شوند. مجموع تخفیف سفارش منهایِ آن‌ها = تخفیف کوپن.
+     * قیمت واحدِ هر قلم (OrderItem.price) هنگام ثبت سفارش خالصِ همهٔ
+     * تخفیف‌ها فریز می‌شود: فروش ویژه، پروموشن‌ها، هدیهٔ اولین خرید و
+     * **کد تخفیف**. جمع item.totalPrice در ثبت سفارش برابر
+     * totalPrice − saleDiscount − promotionDiscount − codeDiscount −
+     * firstPurchaseGiftDiscount است (نگاه کنید به createOrder).
+     *
+     * پس کد تخفیف دیگر داخل قیمت واحد هست و نباید دوباره در discountAmount
+     * کسر شود؛ وگرنه تخفیف دو بار حساب می‌شود و مبلغ قابل پرداخت منفی
+     * می‌شود (باگ سفارش ۴۶۱: discount=99×items و amount=-45864000).
+     *
+     * مبلغ واقعی قابل پرداخت (finalPrice − external) مرجع است؛ اگر قیمت
+     * اقلام این سفارش (مثلاً سفارش‌های قدیمی) هنوز شامل کد تخفیف نبود،
+     * buildSnappPayCart همین اختلاف را به‌عنوان discountAmount به اسنپ‌پی
+     * گزارش می‌کند و مبلغ نهایی همیشه برابر مبلغ واقعی سفارش می‌ماند.
      */
-    const couponDiscountToman = Math.max(
-      0,
-      Number(order.discount ?? 0) -
-        Number(order.saleDiscount ?? 0) -
-        Number(order.promotionDiscount ?? 0) -
-        Number(order.firstPurchaseGiftDiscount ?? 0),
-    );
-
     return buildSnappPayCart({
       orderId: order.id,
       lines: (order.items ?? []).map(item => {
@@ -521,13 +523,14 @@ export class SnappayPaymentService {
           id: item.id,
           name: variantLabel ? `${title} (${variantLabel})` : title,
           category: product?.categories?.[0]?.name?.trim() || defaultCategory,
-          // قیمت نهاییِ هر واحد پس از تخفیف محصول/عمومی (مبلغ خط‌خورده نیست)
+          // قیمت نهاییِ هر واحد پس از همهٔ تخفیف‌ها (مبلغ خط‌خورده نیست)
           unitPriceToman: Number(item.price ?? item.originalPrice),
           quantity: Number(item.quantity),
         };
       }),
       shippingToman: Number(order.shippingCost ?? 0),
-      discountToman: couponDiscountToman,
+      // کد تخفیف قبلاً در قیمت واحد اقلام فریز شده است
+      discountToman: 0,
       externalToman,
       expectedPayableToman: Number(order.finalPrice ?? 0) - externalToman,
       commissionType: this.getCommissionType(),

@@ -893,4 +893,69 @@ describe('SnappayPaymentService with the real SnappPayClient (contract flow)', (
     // مبلغ کل = جمع (count×amount) + ارسال − کوپن = ۱٬۲۰۰٬۰۰۰ تومان = finalPrice
     expect(purchaseBody.amount).toBe(12_000_000);
   });
+
+  it('does not double-charge a coupon that is already frozen in the item prices (order 461 regression)', async () => {
+    // بازسازی دقیق سفارش ۴۶۱ از لاگ تولید: مشتری کد تخفیف زده و
+    // OrderItem.price/‌totalPrice پس از کد تخفیف فریز شده است؛
+    //   items = 468,000 تومان، order.discount = 46,332,000 تومان (۹۹×items)
+    // قبلاً همین ۴۶,۳۳۲,۰۰۰ دوباره از اقلام کم می‌شد و مبلغ منفی
+    // (-45,864,000 ریال) خطای «امکان پرداخت با اسنپ‌پی وجود ندارد» می‌داد.
+    const order = makeOrder({
+      id: 461,
+      items: [
+        {
+          id: 468,
+          quantity: 4,
+          price: 117_000,
+          originalPrice: 11_700_000,
+          variant: {
+            product: {
+              title: 'مانتو',
+              categories: [{ name: 'پوشاک زنانه' }],
+            },
+          },
+        },
+      ],
+      totalPrice: 46_800_000,
+      shippingCost: 0,
+      discount: 46_332_000,
+      saleDiscount: 0,
+      promotionDiscount: 0,
+      firstPurchaseGiftDiscount: 0,
+      finalPrice: 468_000,
+      walletPayment: 0,
+      clubCreditPayment: 0,
+    });
+
+    const harness = makeHarness(order);
+
+    let purchaseBody: any;
+    harness.client.createPayment.mockImplementation((purchase: any) => {
+      purchaseBody = purchase;
+      return Promise.resolve({
+        paymentToken: PAYMENT_TOKEN,
+        paymentPageUrl: 'https://pay.example/start',
+      });
+    });
+
+    await expect(harness.service.requestPayment(461, 1)).resolves.toEqual({
+      refId: PAYMENT_TOKEN,
+      payUrl: 'https://pay.example/start',
+    });
+
+    // مبلغ درگاه = مبلغ واقعی سفارش (finalPrice)، نه منفی
+    expect(purchaseBody.amount).toBe(4_680_000);
+    // تخفیف دوباره گزارش نمی‌شود چون در قیمت واحد اقلام هست
+    expect(purchaseBody.discountAmount).toBe(0);
+    // کنترل سازگاری cartList: جمع اقلام + ارسال − تخفیف = amount
+    const cart = purchaseBody.cartList[0];
+    const itemsTotal = cart.cartItems.reduce(
+      (sum: number, item: any) => sum + item.amount * item.count,
+      0,
+    );
+    expect(itemsTotal + cart.shippingAmount).toBe(4_680_000);
+    expect(itemsTotal + cart.shippingAmount - purchaseBody.discountAmount).toBe(
+      purchaseBody.amount,
+    );
+  });
 });

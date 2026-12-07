@@ -122,7 +122,31 @@ describe('SnappPay cart builder', () => {
     expect(built.amount).toBe(990_000);
   });
 
-  it('rejects an order whose frozen items do not add up to its final price', () => {
+  it('reports the discount when the order-level coupon is not inside the frozen unit prices', () => {
+    // سفارش قدیمی: قیمت اقلام شامل کد تخفیف نیست؛ کوپن ۵۰٬۰۰۰ تومان جدا است.
+    const built = buildSnappPayCart({
+      orderId: 1,
+      lines: [
+        {
+          id: 1,
+          name: 'x',
+          category: 'y',
+          unitPriceToman: 100_000,
+          quantity: 1,
+        },
+      ],
+      shippingToman: 0,
+      discountToman: 50_000,
+      externalToman: 0,
+      expectedPayableToman: 50_000,
+      commissionType: 100,
+    });
+
+    expect(built.discountAmount).toBe(500_000);
+    expect(built.amount).toBe(500_000);
+  });
+
+  it('rejects a payable amount that cannot be explained by the frozen items', () => {
     expect(() =>
       buildSnappPayCart({
         orderId: 1,
@@ -138,11 +162,40 @@ describe('SnappPay cart builder', () => {
         shippingToman: 0,
         discountToman: 0,
         externalToman: 0,
-        // مبلغ نهایی سفارش با اقلامش نمی‌خواند (اختلاف ۵۰ هزار تومان)
-        expectedPayableToman: 50_000,
+        // سفارش گران‌تر از جمع اقلام: داده فریز‌شده ناسازگار است
+        expectedPayableToman: 150_000,
         commissionType: 100,
       }),
     ).toThrow();
+  });
+
+  it('does not subtract an already-frozen coupon twice (order 461 regression)', () => {
+    // بازسازی سفارش ۴۶۱: مشتری کد تخفیف ۹۹٪ زده و قیمت واحد اقلام **پس از
+    // تخفیف** فریز شده است (items=468,000 تومان، eript = order.discount
+    // در دیتابیس 46,332,000 تومان که ۹۹×items است).
+    const built = buildSnappPayCart({
+      orderId: 461,
+      lines: [
+        {
+          id: 468,
+          name: 'کالای تخفیف‌خورده',
+          category: 'پوشاک',
+          unitPriceToman: 93_600,
+          quantity: 5,
+        },
+      ],
+      shippingToman: 0,
+      // کد تخفیف قبلاً داخل قیمت واحد است؛ صفر می‌فرستیم تا دوبار کسر نشود
+      discountToman: 0,
+      externalToman: 0,
+      expectedPayableToman: 468_000,
+      commissionType: 100,
+    });
+
+    expect(built.itemsTotalAmount).toBe(4_680_000);
+    expect(built.totalAmount).toBe(4_680_000);
+    expect(built.discountAmount).toBe(0);
+    expect(built.amount).toBe(4_680_000);
   });
 
   it('rejects empty lines and non-positive payable amounts', () => {
@@ -199,8 +252,12 @@ describe('SnappPay cart builder', () => {
       commissionType: 100,
     });
 
-    // هر واحد ۱۰۰۵/۵ ریال → ۱۰۰۶ ریال؛ جمع ۳۰۱۸ در برابر ۳۰۱۶/۵ مورد انتظار
-    expect(built.amount).toBe(3018);
+    // مبلغ درگاه همان مبلغ واقعی سفارش است؛ اختلاف گرد کردن هر واحد
+    // (۳۰۱۸ در برابر ۳۰۱۶/۵ ریال) به‌عنوان discountAmount گزارش می‌شود
+    // تا جمع سبد اسنپ‌پی با amount بخواند.
+    expect(built.amount).toBe(3017);
+    expect(built.discountAmount).toBe(1);
+    expect(built.totalAmount).toBe(3018);
   });
 
   it('builds an update cart by reducing counts and dropping removed items', () => {
@@ -294,7 +351,8 @@ describe('SnappPay cart builder', () => {
 
   it('acceptance scenario: two decreasing Updates each lower than the previous total (flags always true)', () => {
     // سناریوی پذیرش (بخش ۲): محصول A قیمت عادی تعداد ۲، محصول B تعداد ۱،
-    // کد تخفیف ۳۰٬۰۰۰ تومان، ارسال ۵۰٬۰۰۰ تومان.
+    // کد تخفیف ۳۰٬۰۰۰ تومان که **در قیمت اقلام لحاظ نشده** (سفارش قدیمی)،
+    // ارسال ۵۰٬۰۰۰ تومان.
     const original = buildSnappPayCart({
       orderId: 55,
       lines: [
@@ -314,6 +372,7 @@ describe('SnappPay cart builder', () => {
 
     // مبلغ اولیه: (۲۰۰×۲ + ۱۵۰) + ۵۰ ارسال − ۳۰ کوپن = ۵۷۰٬۰۰۰ تومان
     const initial = original.amount;
+    expect(original.discountAmount).toBe(300_000);
     expect(initial).toBe(5_700_000);
 
     // Update 1: کاهش تعداد محصول A از ۲ به ۱
@@ -328,6 +387,7 @@ describe('SnappPay cart builder', () => {
     );
     const update1Amount = afterUpdate1.amount;
     // (۲۰۰ + ۱۵۰) + ۵۰ ارسال − ۳۰ کوپن = ۳۷۰٬۰۰۰ تومان → کمتر از اولیه
+    expect(afterUpdate1.discountAmount).toBe(300_000);
     expect(update1Amount).toBe(3_700_000);
     expect(update1Amount).toBeLessThan(initial);
 

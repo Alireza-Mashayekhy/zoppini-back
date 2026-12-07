@@ -23,11 +23,18 @@ import { SnappPayCart } from './snappay.client';
  * (شارژ ارسال جزء totalAmount است و جداگانه دو‌باره جمع نمی‌شود).
  *
  * نگاشت به مدل سفارش زوپینی (طبق مستند صفحه ۱۴ و ۱۲–۱۴):
- *   - cartItems.amount: قیمت نهاییِ «هر واحد» پس از تخفیف‌های عمومی/محصول
- *     (OrderItem.price فریز‌شده؛ در نبودش originalPrice). مبلغ خط‌خورده یا
- *     تخفیف محصول در اینجا نمی‌آید.
- *   - discountAmount: فقط تخفیفِ اعمال‌شده از طریق «کد/کوپن سفارش»
- *     (externalSourceAmount نباید تخفیف محصول/فروش‌ویژه را دربربگیرد).
+ *   - cartItems.amount: قیمت نهاییِ «هر واحد» پس از **همهٔ** تخفیف‌ها
+ *     (فروش ویژه، پروموشن، کد تخفیف و هدیهٔ اولین خرید)؛ یعنی همان
+ *     OrderItem.price فریز‌شده (در نبودش originalPrice). چون کد تخفیف هم
+ *     هنگام ثبت سفارش داخل همین قیمت واحد اعمال و فریز می‌شود، جمع اقلام
+ *     به‌تنهایی «مبلغ واقعی کالاها» است.
+ *   - discountAmount: فقط تخفیفی که «هنوز» در قیمت واحد اقلام لحاظ نشده
+ *     است؛ یعنی اختلاف جمع اقلام + ارسال با مبلغ واقعی قابل پرداخت. برای
+ *     سفارش‌های فعلی این عدد تقریباً صفر است (فقط خطای گرد کردن یک واحد) و
+ *     برای سفارش‌های قدیمی که قیمت قلمشان شامل کد تخفیف نیست، دقیقاً همان
+ *     کد تخفیف می‌شود. کد تخفیفی که قبلاً در قیمت واحد هست نباید دوباره
+ *     اینجا کم شود؛ وگرنه تخفیف دو بار حساب و مبلغ قابل پرداخت منفی می‌شود
+ *     (باگ سفارش ۴۶۱: discount=99×items).
  *   - externalSourceAmount: سهم منبع خارجی (کیف پول/اعتبار باشگاه)؛ مبلغی
  *     که از مسیری غیر از اسنپ‌پی پرداخت می‌شود. نگاشت دقیقِ انواع اعتبار
  *     به این فیلد طبق بخش ۳ مستند نیازمند تأیید اسنپ‌پی است.
@@ -74,14 +81,22 @@ export interface SnappPayOrderLine {
 
 export interface BuildSnappPayCartInput {
   orderId: number;
+  /** قیمت واحدِ هر قلم؛ باید خالصِ همهٔ تخفیف‌ها باشد (OrderItem.price فریز‌شده) */
   lines: SnappPayOrderLine[];
   /** هزینهٔ ارسال، تومان */
   shippingToman: number;
-  /** فقط تخفیف کوپن/کد سفارش (externalSourceAmount نباید تخفیف محصول را شامل شود)، تومان */
+  /**
+   * تخفیفِ «باقی‌مانده‌ای» که هنوز در قیمت واحد اقلام لحاظ نشده است، تومان.
+   *
+   * اگر قیمت واحد اقلام خالصِ کد تخفیف باشد مقدار صفر بدهید؛ مبلغ واقعی
+   * قابل پرداخت (expectedPayableToman) مرجع نهایی است و discountAmount
+   * گزارش‌شده به اسنپ‌پی از همین دو استخراج می‌شود. دادن کد تخفیفی که
+   * داخل قیمت واحد هست ممنوع است (تخفیف دو بار می‌شود).
+   */
   discountToman: number;
   /** سهم منبع خارجی (کیف پول/اعتبار باشگاه)، تومان */
   externalToman: number;
-  /** مبلغ قابل پرداخت با درگاه به تومان پس از کسر منابع خارجی */
+  /** مبلغ قابل پرداخت با درگاه به تومان پس از کسر منابع خارجی (finalPrice − external) */
   expectedPayableToman: number;
   /** کد کمیسیون؛ مقدار پیش‌فرض مستند ۱۰۰ است */
   commissionType: number;
@@ -145,10 +160,14 @@ export function buildSnappPayCart(
     0,
   );
   const shippingAmount = tomanToIrr(input.shippingToman);
-  const discountAmount = tomanToIrr(input.discountToman);
+  const inputDiscountAmount = tomanToIrr(input.discountToman);
   const externalSourceAmount = tomanToIrr(input.externalToman);
 
-  if (shippingAmount < 0 || discountAmount < 0 || externalSourceAmount < 0) {
+  if (
+    shippingAmount < 0 ||
+    inputDiscountAmount < 0 ||
+    externalSourceAmount < 0
+  ) {
     throw new Error('هزینه ارسال، تخفیف یا سهم کیف پول سفارش منفی است');
   }
 
@@ -160,15 +179,49 @@ export function buildSnappPayCart(
    * کل گزارش‌شده است.
    */
   const totalAmount = itemsTotalAmount + shippingAmount;
-  const amount = totalAmount - discountAmount - externalSourceAmount;
+  const expectedAmount = tomanToIrr(input.expectedPayableToman);
 
-  if (!Number.isSafeInteger(amount) || amount <= 0) {
+  if (!Number.isSafeInteger(expectedAmount) || expectedAmount <= 0) {
     throw new Error(
-      `مبلغ قابل پرداخت اسنپ‌پی معتبر نیست: ${amount} ریال ` +
+      `مبلغ قابل پرداخت اسنپ‌پی معتبر نیست: ${expectedAmount} ریال ` +
         `(items=${itemsTotalAmount}, shipping=${shippingAmount}, ` +
-        `discount=${discountAmount}, external=${externalSourceAmount})`,
+        `external=${externalSourceAmount})`,
     );
   }
+
+  /*
+   * تخفیفی که به اسنپ‌پی گزارش می‌شود باید دقیقاً همان چیزی باشد که هنوز
+   * از مبلغ اقلام + ارسال کم نشده است؛ وگرنه amount با مبلغ واقعی سفارش
+   * نمی‌خواند. بنابراین discountAmount را از اختلاف «جمع اقلام + ارسال»
+   * با «مبلغ قابل پرداخت واقعی + سهم منبع خارجی» می‌سازیم.
+   *
+   * چرا این‌طور: OrderItem.price فریز‌شده در زوپینی خالصِ همهٔ تخفیف‌ها
+   * (از جمله کد تخفیف) است و مبنای اقلام همین قیمت است؛ پس کد تخفیف
+   * نباید دوباره کسر شود (باگ سفارش ۴۶۱: -45864000 ریال). در عوض برای
+   * سفارش‌های قدیمی که قیمت قلمشان شامل کد تخفیف نیست، همین اختلاف
+   * دقیقاً خودِ کد تخفیف می‌شود و رفتار درست حفظ می‌شود.
+   */
+  const discountAmount = Math.max(
+    0,
+    totalAmount - expectedAmount - externalSourceAmount,
+  );
+
+  /*
+   * اگر مقدار «تخفیف باقی‌مانده» ورودی از تخفیف واقعاً کم‌شده بیشتر بود،
+   * یعنی داده ناسازگار است؛ در این حالت مبلغ واقعی قابل پرداخت مرجع
+   * است و همهٔ تخفیف قابل گزارش، همان اختلاف محاسبه‌شده است.
+   */
+  if (inputDiscountAmount > discountAmount + totalQuantity + 10) {
+    throw new Error(
+      `تخفیف گزارش‌شده به اسنپ‌پی با مبلغ سفارش نمی‌خواند: ` +
+        `discount=${inputDiscountAmount} ولی اختلاف مبلغ‌ها ` +
+        `${discountAmount} ریال است ` +
+        `(items=${itemsTotalAmount}, shipping=${shippingAmount}, ` +
+        `payable=${expectedAmount}, external=${externalSourceAmount})`,
+    );
+  }
+
+  const amount = totalAmount - discountAmount - externalSourceAmount;
 
   /*
    * کنترل سازگاری با مبلغی که بقیهٔ درگاه‌ها از سفارش می‌گیرند.
@@ -176,7 +229,6 @@ export function buildSnappPayCart(
    * (حداکثر نیم ریال برای هر واحد) + گرد کردن جمع‌ها؛ اختلاف بزرگ‌تر
    * یعنی دادهٔ فریز‌شدهٔ سفارش ناسازگار است و نباید پول گرفته شود.
    */
-  const expectedAmount = tomanToIrr(input.expectedPayableToman);
   const maxDrift = totalQuantity + 10;
 
   if (Math.abs(amount - expectedAmount) > maxDrift) {
